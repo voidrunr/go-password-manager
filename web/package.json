@@ -1,0 +1,18 @@
+{
+  "name": "gophkeeper-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "GophKeeper browser client (Elm + WebAssembly)",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test/wasm_smoke.cjs"
+  },
+  "devDependencies": {
+    "elm": "0.19.1-6",
+    "esbuild": "0.28.2"
+  },
+  "allowScripts": {
+    "elm@0.19.1-6": true,
+    "esbuild@0.28.2": true
+  }
+}

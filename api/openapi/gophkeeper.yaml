@@ -1,0 +1,322 @@
+openapi: 3.0.3
+info:
+  title: GophKeeper REST API
+  version: 1.0.0
+  description: |
+    Binary-safe REST surface of GophKeeper. All password hashes, salts and
+    ciphertexts are produced and consumed by the client. The server never sees
+    plain passwords or plain secret payloads.
+servers:
+  - url: http://localhost:8080
+paths:
+  /api/v1/auth/register:
+    post:
+      summary: Register a new user
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '200':
+          description: Token pair
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/auth/hint:
+    post:
+      summary: Get Argon2id parameters for a new device
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginHintRequest'
+      responses:
+        '200':
+          description: Non-secret password verifier parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginHintResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/auth/login:
+    post:
+      summary: Authenticate and receive the wrapped data key
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Token pair and key material
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/auth/refresh:
+    post:
+      summary: Rotate a refresh token
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: New token pair
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/auth/logout:
+    post:
+      summary: Revoke a refresh token family
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/secrets/push:
+    post:
+      summary: Push encrypted local changes
+      tags: [secrets]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PushRequest'
+      responses:
+        '200':
+          description: Applied changes and conflicts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PushResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/secrets/pull:
+    get:
+      summary: Pull changes after a cursor
+      tags: [secrets]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 100
+      responses:
+        '200':
+          description: Changes in revision order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [login, password_hash, kdf_salt, wrapped_key, wrap_nonce]
+      properties:
+        login:
+          type: string
+        password_hash:
+          type: string
+          description: Argon2id PHC string computed by the client
+        kdf_salt:
+          type: string
+          format: byte
+          description: base64 salt for the data key KDF
+        wrapped_key:
+          type: string
+          format: byte
+        wrap_nonce:
+          type: string
+          format: byte
+    LoginHintRequest:
+      type: object
+      required: [login]
+      properties:
+        login:
+          type: string
+    LoginHintResponse:
+      type: object
+      required: [salt, memory, time, threads]
+      properties:
+        salt:
+          type: string
+          format: byte
+        memory:
+          type: integer
+        time:
+          type: integer
+        threads:
+          type: integer
+    LoginRequest:
+      type: object
+      required: [login, password_hash]
+      properties:
+        login:
+          type: string
+        password_hash:
+          type: string
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+    TokenPair:
+      type: object
+      required: [access_token, refresh_token]
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+    LoginResponse:
+      allOf:
+        - $ref: '#/components/schemas/TokenPair'
+        - type: object
+          required: [password_hash, kdf_salt, wrapped_key, wrap_nonce]
+          properties:
+            password_hash:
+              type: string
+              description: Argon2id PHC needed to rebuild the password verifier
+            kdf_salt:
+              type: string
+              format: byte
+            wrapped_key:
+              type: string
+              format: byte
+            wrap_nonce:
+              type: string
+              format: byte
+    SecretItem:
+      type: object
+      required: [id, ciphertext, nonce, client_updated_unix_ms, client_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+        ciphertext:
+          type: string
+          format: byte
+        nonce:
+          type: string
+          format: byte
+        client_updated_unix_ms:
+          type: integer
+          format: int64
+        client_id:
+          type: string
+        deleted:
+          type: boolean
+          default: false
+    PushRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecretItem'
+    PushResponse:
+      type: object
+      properties:
+        conflicts:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecretItem'
+        cursor:
+          type: integer
+          format: int64
+    PullResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecretItem'
+        cursor:
+          type: integer
+          format: int64
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+  responses:
+    BadRequest:
+      description: Malformed input
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing, expired or revoked credentials
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Login already registered
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

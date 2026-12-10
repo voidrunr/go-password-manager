@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+package gophkeeper.v1;
+
+option go_package = "github.com/voidrunr/gophkeeper/api/gophkeeper/v1;gophkeeperv1";
+
+// AuthService handles registration, authentication and token rotation.
+service AuthService {
+  // Register creates a new user with a client-derived password verifier and an encrypted data key.
+  rpc Register(RegisterRequest) returns (TokenPair);
+  // Login authenticates a user and returns tokens together with the wrapped data key.
+  rpc Login(LoginRequest) returns (LoginResponse);
+  // Refresh rotates a refresh token and returns a fresh token pair.
+  rpc Refresh(RefreshRequest) returns (TokenPair);
+  // Logout revokes the whole refresh token family.
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
+  // LoginHint returns Argon2id parameters for deriving the password verifier on a new device.
+  rpc LoginHint(LoginHintRequest) returns (LoginHintResponse);
+}
+
+// SecretsService handles encrypted secret storage and synchronisation.
+service SecretsService {
+  // Push applies local changes using last-write-wins and returns rejected changes.
+  rpc Push(PushRequest) returns (PushResponse);
+  // Pull returns all changes with a revision greater than the given cursor.
+  rpc Pull(PullRequest) returns (PullResponse);
+}
+
+// RegisterRequest carries values derived on the client; the server never sees the plain password.
+message RegisterRequest {
+  string login = 1;
+  string password_hash = 2;
+  bytes kdf_salt = 3;
+  bytes wrapped_key = 4;
+  bytes wrap_nonce = 5;
+}
+
+// LoginRequest carries the login and the client-side password verifier.
+message LoginRequest {
+  string login = 1;
+  string password_hash = 2;
+}
+
+// LoginHintRequest asks for the non-secret parameters of the stored verifier.
+message LoginHintRequest {
+  string login = 1;
+}
+
+// LoginHintResponse carries the Argon2id salt and cost parameters.
+message LoginHintResponse {
+  bytes salt = 1;
+  int32 memory = 2;
+  int32 time = 3;
+  int32 threads = 4;
+}
+
+// LoginResponse combines a token pair with the material needed to unwrap the data key.
+message LoginResponse {
+  string access_token = 1;
+  string refresh_token = 2;
+  bytes kdf_salt = 3;
+  bytes wrapped_key = 4;
+  bytes wrap_nonce = 5;
+  string password_hash = 6;
+}
+
+// RefreshRequest carries an opaque refresh token.
+message RefreshRequest {
+  string refresh_token = 1;
+}
+
+// LogoutRequest carries an opaque refresh token.
+message LogoutRequest {
+  string refresh_token = 1;
+}
+
+// LogoutResponse is empty.
+message LogoutResponse {}
+
+// TokenPair contains a short-lived access token and a long-lived refresh token.
+message TokenPair {
+  string access_token = 1;
+  string refresh_token = 2;
+}
+
+// SecretItem is an encrypted secret as seen by the server.
+message SecretItem {
+  string id = 1;
+  bytes ciphertext = 2;
+  bytes nonce = 3;
+  int64 client_updated_unix_ms = 4;
+  string client_id = 5;
+  bool deleted = 6;
+}
+
+// PushRequest carries a batch of locally modified secrets.
+message PushRequest {
+  repeated SecretItem items = 1;
+}
+
+// PushResponse contains rejected items (the server state won) and the current cursor.
+message PushResponse {
+  repeated SecretItem conflicts = 1;
+  int64 cursor = 2;
+}
+
+// PullRequest asks for changes after the given cursor.
+message PullRequest {
+  int64 since = 1;
+  int32 limit = 2;
+}
+
+// PullResponse contains changes in revision order and the new cursor.
+message PullResponse {
+  repeated SecretItem items = 1;
+  int64 cursor = 2;
+}

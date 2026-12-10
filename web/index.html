@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GophKeeper</title>
+    <style>
+      :root { color-scheme: light dark; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        background: #0f172a;
+        color: #e2e8f0;
+      }
+      input, select, textarea, button { font: inherit; }
+      input, select, textarea {
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid #334155;
+        background: #1e293b;
+        color: #e2e8f0;
+      }
+      button {
+        cursor: pointer;
+        padding: 8px 14px;
+        border-radius: 8px;
+        border: 1px solid #334155;
+        background: #1e293b;
+        color: #e2e8f0;
+      }
+      button:hover { background: #334155; }
+      button[disabled] { opacity: 0.5; cursor: not-allowed; }
+      .primary { background: #2563eb; border-color: #2563eb; color: white; }
+      .primary:hover { background: #1d4ed8; }
+      .danger { background: #b91c1c; border-color: #b91c1c; color: white; }
+      .muted { color: #94a3b8; }
+      .error { color: #fca5a5; }
+      .notice { color: #86efac; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="/elm.js"></script>
+    <script src="/main.js"></script>
+  </body>
+</html>

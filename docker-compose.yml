@@ -1,0 +1,28 @@
+services:
+  postgres:
+    image: docker.io/library/postgres:19.0-trixie
+    environment:
+      POSTGRES_USER: gophkeeper
+      POSTGRES_PASSWORD: gophkeeper
+      POSTGRES_DB: gophkeeper
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gophkeeper -d gophkeeper"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  server:
+    build: .
+    command: ["-addr", ":8080", "-dsn", "postgres://gophkeeper:gophkeeper@postgres:5432/gophkeeper?sslmode=disable", "-jwt-secret", "dev-secret-change-me-please-32-bytes"]
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
