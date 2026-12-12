@@ -436,6 +436,9 @@ func TestCoreSyncRequiresDataKey(t *testing.T) {
 
 func TestCoreSyncSaveFailure(t *testing.T) {
 	client := registeredCore(t, &scriptedTransport{fakeTransport: newFakeTransport()})
+	if _, err := client.Put(t.Context(), domain.Payload{Kind: domain.KindText, Title: "note"}); err != nil {
+		t.Fatal(err)
+	}
 	client.state.KDFSalt = nil
 	if err := client.Sync(t.Context()); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("got %v, want ErrInvalidInput", err)

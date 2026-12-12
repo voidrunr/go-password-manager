@@ -66,6 +66,7 @@ make build
 | `GOPHKEEPER_TRANSPORT` | `grpc` или `http` | `grpc` |
 | `GOPHKEEPER_CLIENT_DIR` | каталог локального хранилища | `~/.gophkeeper` |
 | `GOPHKEEPER_TLS` | TLS для клиента, `1`, `t` или `true` | `false` |
+| `GOPHKEEPER_TIMEOUT` | таймаут сетевых операций клиента | `30s` |
 
 ## API
 
@@ -95,6 +96,13 @@ make test-int
 
 Без `TEST_DATABASE_DSN` тест пропускается. Команда `make proto` использует `buf` через `go run` и перегенерирует код из proto-файла.
 
+Проверка таймаутов через Toxiproxy
+
+```bash
+make toxiproxy-up
+make toxiproxy-latency
+make toxiproxy-down
+```
 ## Структура
 
 - `cmd/gophkeeperd`: сервер

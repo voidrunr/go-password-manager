@@ -32,6 +32,12 @@ type State struct {
 	Dirty        map[string]bool
 }
 
+// Keys holds the key material unlocked from a vault.
+type Keys struct {
+	Data     []byte
+	Wrapping []byte
+}
+
 // Store reads and writes one encrypted vault file under a private directory.
 type Store struct {
 	path string
@@ -65,44 +71,44 @@ func (s *Store) Exists() bool {
 // Path returns the vault file location, useful for diagnostics.
 func (s *Store) Path() string { return s.path }
 
-// Load decrypts the vault with the password and returns the state and data key.
-// A missing file is not an error: the caller gets a fresh state with a new
-// client ID and a nil data key.
-func (s *Store) Load(password string) (State, []byte, error) {
+// Load decrypts the vault with the password and returns the state plus the data
+// key and the password-derived wrapping key. A missing file is not an error: the
+// caller gets a fresh state with a new client ID and empty key material.
+func (s *Store) Load(password string) (State, Keys, error) {
 	raw, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		clientID, err := crypto.NewID()
 		if err != nil {
-			return State{}, nil, err
+			return State{}, Keys{}, err
 		}
 		return State{
 			ClientID: clientID,
 			Entries:  make(map[string]domain.Entry),
 			Dirty:    make(map[string]bool),
-		}, nil, nil
+		}, Keys{}, nil
 	}
 	if err != nil {
-		return State{}, nil, fmt.Errorf("read vault: %w", err)
+		return State{}, Keys{}, fmt.Errorf("read vault: %w", err)
 	}
 	var envelope vaultFile
 	if err = json.Unmarshal(raw, &envelope); err != nil {
-		return State{}, nil, fmt.Errorf("decode vault: %w", err)
+		return State{}, Keys{}, fmt.Errorf("decode vault: %w", err)
 	}
 	if envelope.Version != vaultVersion {
-		return State{}, nil, fmt.Errorf("unsupported vault version %d", envelope.Version)
+		return State{}, Keys{}, fmt.Errorf("unsupported vault version %d", envelope.Version)
 	}
 	wrappingKey := crypto.DeriveKey(password, envelope.KDFSalt)
 	dataKey, err := crypto.UnwrapKey(envelope.WrappedKey, envelope.WrapNonce, wrappingKey)
 	if err != nil {
-		return State{}, nil, fmt.Errorf("unlock vault: %w", domain.ErrInvalidCredentials)
+		return State{}, Keys{}, fmt.Errorf("unlock vault: %w", domain.ErrInvalidCredentials)
 	}
 	plain, err := crypto.Decrypt(dataKey, vaultAAD, envelope.Ciphertext, envelope.Nonce)
 	if err != nil {
-		return State{}, nil, fmt.Errorf("decrypt vault: %w", err)
+		return State{}, Keys{}, fmt.Errorf("decrypt vault: %w", err)
 	}
 	var state State
 	if err = json.Unmarshal(plain, &state); err != nil {
-		return State{}, nil, fmt.Errorf("decode vault state: %w", err)
+		return State{}, Keys{}, fmt.Errorf("decode vault state: %w", err)
 	}
 	if state.Entries == nil {
 		state.Entries = make(map[string]domain.Entry)
@@ -113,11 +119,12 @@ func (s *Store) Load(password string) (State, []byte, error) {
 	state.KDFSalt = envelope.KDFSalt
 	state.WrappedKey = envelope.WrappedKey
 	state.WrapNonce = envelope.WrapNonce
-	return state, dataKey, nil
+	return state, Keys{Data: dataKey, Wrapping: wrappingKey}, nil
 }
 
-// Save encrypts and atomically replaces the vault file.
-func (s *Store) Save(password string, state State, dataKey []byte) error {
+// Save encrypts and atomically replaces the vault file. The wrapping key is
+// already embedded in state, so Save only needs the data key.
+func (s *Store) Save(state State, dataKey []byte) error {
 	if len(state.KDFSalt) == 0 || len(state.WrappedKey) == 0 || len(state.WrapNonce) == 0 {
 		return fmt.Errorf("%w: missing key material", domain.ErrInvalidInput)
 	}

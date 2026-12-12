@@ -51,19 +51,22 @@ func TestStoreRoundTrip(t *testing.T) {
 			},
 		},
 	}
-	if err = s.Save(password, state, dataKey); err != nil {
+	if err = s.Save(state, dataKey); err != nil {
 		t.Fatal(err)
 	}
 	if !s.Exists() {
 		t.Fatal("vault file was not created")
 	}
 
-	loaded, loadedKey, err := s.Load(password)
+	loaded, keys, err := s.Load(password)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(loadedKey, dataKey) {
+	if !bytes.Equal(keys.Data, dataKey) {
 		t.Fatal("data key did not survive the round trip")
+	}
+	if !bytes.Equal(keys.Wrapping, crypto.DeriveKey(password, salt)) {
+		t.Fatal("wrapping key was not returned")
 	}
 	if loaded.Login != state.Login || loaded.AccessToken != state.AccessToken || loaded.Cursor != state.Cursor {
 		t.Fatalf("unexpected loaded state: %+v", loaded)
@@ -96,7 +99,7 @@ func TestStoreRejectsTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := store.State{KDFSalt: salt, WrappedKey: wrapped, WrapNonce: nonce, Entries: map[string]domain.Entry{}}
-	if err = s.Save("pw", state, dataKey); err != nil {
+	if err = s.Save(state, dataKey); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(s.Path())
@@ -133,12 +136,12 @@ func TestStoreMissingVaultReturnsFreshState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, dataKey, err := s.Load("pw")
+	state, keys, err := s.Load("pw")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dataKey != nil {
-		t.Fatal("missing vault must not return a data key")
+	if keys.Data != nil || keys.Wrapping != nil {
+		t.Fatal("missing vault must not return key material")
 	}
 	if state.ClientID == "" || state.Entries == nil {
 		t.Fatalf("unexpected fresh state: %+v", state)

@@ -33,7 +33,7 @@ func NewHTTP(cfg config.ClientConfig) Client {
 		}
 		base = scheme + "://" + base
 	}
-	return &httpClient{baseURL: base, client: &http.Client{Timeout: 30 * time.Second}}
+	return &httpClient{baseURL: base, client: &http.Client{Timeout: cfg.TimeoutOrDefault()}}
 }
 
 type registerRequest struct {

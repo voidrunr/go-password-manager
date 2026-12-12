@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testJWTSecret = "0123456789abcdef0123456789abcdef"
@@ -230,26 +231,44 @@ func TestDefaultClient(t *testing.T) {
 	if cfg.Server != "localhost:8080" || cfg.Transport != "grpc" || cfg.Dir != filepath.Join(home, ".gophkeeper") || cfg.TLS {
 		t.Fatalf("unexpected client defaults: %+v", cfg)
 	}
+	if cfg.Timeout != DefaultClientTimeout {
+		t.Fatalf("timeout = %v, want %v", cfg.Timeout, DefaultClientTimeout)
+	}
+}
+
+func TestClientConfigTimeoutOrDefault(t *testing.T) {
+	if got := (ClientConfig{}).TimeoutOrDefault(); got != DefaultClientTimeout {
+		t.Fatalf("unset timeout = %v, want %v", got, DefaultClientTimeout)
+	}
+	if got := (ClientConfig{Timeout: -time.Second}).TimeoutOrDefault(); got != DefaultClientTimeout {
+		t.Fatalf("negative timeout = %v, want %v", got, DefaultClientTimeout)
+	}
+	if got := (ClientConfig{Timeout: 2 * time.Second}).TimeoutOrDefault(); got != 2*time.Second {
+		t.Fatalf("timeout = %v, want 2s", got)
+	}
 }
 
 func TestClientConfigValidate(t *testing.T) {
 	tests := []struct {
 		name      string
 		transport string
-		wantErr   bool
+		timeout   time.Duration
+		wantErr   string
 	}{
 		{name: "grpc", transport: "grpc"},
 		{name: "http", transport: "http"},
-		{name: "empty", transport: "", wantErr: true},
-		{name: "uppercase", transport: "GRPC", wantErr: true},
-		{name: "unknown", transport: "websocket", wantErr: true},
+		{name: "empty", transport: "", wantErr: "unknown transport"},
+		{name: "uppercase", transport: "GRPC", wantErr: "unknown transport"},
+		{name: "unknown", transport: "websocket", wantErr: "unknown transport"},
+		{name: "zero timeout", transport: "http", timeout: 0},
+		{name: "negative timeout", transport: "http", timeout: -time.Second, wantErr: "timeout must not be negative"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := (ClientConfig{Transport: tc.transport}).Validate()
-			if tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "unknown transport") {
-					t.Fatalf("error = %v, want unknown transport", err)
+			err := (ClientConfig{Transport: tc.transport, Timeout: tc.timeout}).Validate()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
 				}
 				return
 			}
@@ -266,24 +285,41 @@ func TestClientConfigApplyEnv(t *testing.T) {
 	t.Setenv("GOPHKEEPER_TRANSPORT", "http")
 	t.Setenv("GOPHKEEPER_CLIENT_DIR", "/tmp/client-state")
 	t.Setenv("GOPHKEEPER_TLS", "TRUE")
+	t.Setenv("GOPHKEEPER_TIMEOUT", "5s")
 	cfg := DefaultClient()
-	cfg.ApplyEnv()
+	if err := cfg.ApplyEnv(); err != nil {
+		t.Fatal(err)
+	}
 	if cfg.Server != "server.example:9443" || cfg.Transport != "http" || cfg.Dir != "/tmp/client-state" {
 		t.Fatalf("unexpected client env config: %+v", cfg)
 	}
 	if !cfg.TLS {
 		t.Fatal("TLS not enabled from env")
 	}
+	if cfg.Timeout != 5*time.Second {
+		t.Fatalf("timeout = %v, want 5s", cfg.Timeout)
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
 }
 
+func TestClientConfigApplyEnvInvalidTimeout(t *testing.T) {
+	clearClientEnv(t)
+	t.Setenv("GOPHKEEPER_TIMEOUT", "soon")
+	cfg := DefaultClient()
+	if err := cfg.ApplyEnv(); err == nil || !strings.Contains(err.Error(), "GOPHKEEPER_TIMEOUT") {
+		t.Fatalf("error = %v, want GOPHKEEPER_TIMEOUT", err)
+	}
+}
+
 func TestClientConfigApplyEnvEmpty(t *testing.T) {
 	clearClientEnv(t)
-	cfg := ClientConfig{Server: "localhost:8080", Transport: "grpc", Dir: "/state", TLS: true}
-	cfg.ApplyEnv()
-	if cfg.Server != "localhost:8080" || cfg.Transport != "grpc" || cfg.Dir != "/state" || !cfg.TLS {
+	cfg := ClientConfig{Server: "localhost:8080", Transport: "grpc", Dir: "/state", TLS: true, Timeout: 7 * time.Second}
+	if err := cfg.ApplyEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server != "localhost:8080" || cfg.Transport != "grpc" || cfg.Dir != "/state" || !cfg.TLS || cfg.Timeout != 7*time.Second {
 		t.Fatalf("empty env changed config: %+v", cfg)
 	}
 }
@@ -295,6 +331,7 @@ func clearClientEnv(t *testing.T) {
 		"GOPHKEEPER_TRANSPORT",
 		"GOPHKEEPER_CLIENT_DIR",
 		"GOPHKEEPER_TLS",
+		"GOPHKEEPER_TIMEOUT",
 	} {
 		t.Setenv(key, "")
 	}

@@ -38,6 +38,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	global.StringVar(&cfg.Transport, "transport", cfg.Transport, "transport: grpc or http")
 	global.StringVar(&cfg.Dir, "dir", cfg.Dir, "vault directory")
 	global.BoolVar(&cfg.TLS, "tls", cfg.TLS, "use TLS")
+	global.DurationVar(&cfg.Timeout, "timeout", cfg.Timeout, "network operation timeout")
 	global.BoolVar(&showVersion, "version", false, "print build information")
 	if err := global.Parse(args); err != nil {
 		return err
@@ -51,7 +52,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		usage(stdout)
 		return nil
 	}
-	cfg.ApplyEnv()
+	if err := cfg.ApplyEnv(); err != nil {
+		return err
+	}
 
 	client, err := core.New(cfg)
 	if err != nil {
@@ -59,7 +62,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	defer client.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.TimeoutOrDefault())
 	defer cancel()
 
 	switch rest[0] {
@@ -367,6 +370,10 @@ func runSync(ctx context.Context, client *core.Core, args []string, stderr, stdo
 		return err
 	}
 	if err = client.Sync(ctx); err != nil {
+		var incomplete *core.SyncIncompleteError
+		if errors.As(err, &incomplete) {
+			fmt.Fprintf(stderr, "synced with %d unsynced entries: %v\n", len(incomplete.Failures), err)
+		}
 		return err
 	}
 	fmt.Fprintln(stdout, "synced")
