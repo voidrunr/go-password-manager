@@ -95,6 +95,15 @@ docker-down:
 docker-reset:
 	$(COMPOSE) down -v
 
+toxiproxy-up:
+	$(COMPOSE) --profile toxiproxy up -d postgres server toxiproxy
+
+toxiproxy-latency:
+	./scripts/toxiproxy-latency.sh
+
+toxiproxy-down:
+	$(COMPOSE) --profile toxiproxy stop toxiproxy
+
 ## test-int: run integration tests (requires TEST_DATABASE_DSN)
 test-int:
 	$(GO) test -tags=integration ./integration_test/... -count=1 -v
@@ -107,4 +116,4 @@ clean:
 help:
 	@grep -E '^## ' $(MAKEFILE_LIST) | sed -e 's/## //' -e 's/:/ -/'
 
-.PHONY: all build build-all run-server run-client test cover cover-html lint vet fmt proto swagger web web-test docker-up docker-down docker-reset test-int clean help
+.PHONY: all build build-all run-server run-client test cover cover-html lint vet fmt proto swagger web web-test docker-up docker-down docker-reset toxiproxy-up toxiproxy-latency toxiproxy-down test-int clean help

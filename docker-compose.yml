@@ -24,5 +24,14 @@ services:
       postgres:
         condition: service_healthy
 
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.13.0
+    profiles: ["toxiproxy"]
+    ports:
+      - "8474:8474"
+      - "8666:8666"
+    depends_on:
+      - server
+
 volumes:
   pgdata:

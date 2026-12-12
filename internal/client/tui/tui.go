@@ -7,7 +7,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -476,7 +475,7 @@ func (m *model) startValue(action, label, success string, fn func(context.Contex
 	m.busy = true
 	m.err = ""
 	m.notice = label
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), m.client.Timeout())
 	return func() tea.Msg {
 		defer cancel()
 		value, err := fn(ctx)

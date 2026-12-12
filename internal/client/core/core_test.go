@@ -235,3 +235,99 @@ func TestCoreConfigIsValidated(t *testing.T) {
 		t.Fatal("unsupported transport must be rejected")
 	}
 }
+
+func TestDirtySecretsCollectsEncryptionFailures(t *testing.T) {
+	client := newTestCore(t, newFakeTransport())
+	client.ensureMaps()
+	client.state.Login = "alice"
+	client.state.Entries["good"] = domain.Entry{ID: "good"}
+	client.state.Entries["bad"] = domain.Entry{ID: "bad"}
+	client.state.Dirty["good"] = true
+	client.state.Dirty["bad"] = true
+
+	items, failures, pruned := client.dirtySecrets(func(entry domain.Entry) (domain.Secret, error) {
+		if entry.ID == "bad" {
+			return domain.Secret{}, errors.New("encrypt failed")
+		}
+		return domain.Secret{ID: entry.ID}, nil
+	})
+	if pruned {
+		t.Fatal("nothing should have been pruned")
+	}
+	if len(items) != 1 || items[0].ID != "good" {
+		t.Fatalf("items = %+v, want only good", items)
+	}
+	if len(failures) != 1 || failures[0].ID != "bad" {
+		t.Fatalf("failures = %+v, want only bad", failures)
+	}
+	if !client.state.Dirty["bad"] {
+		t.Fatal("failed entry must stay dirty")
+	}
+}
+
+func TestDirtySecretsPrunesMissingRecords(t *testing.T) {
+	client := newTestCore(t, newFakeTransport())
+	client.ensureMaps()
+	client.state.Dirty["missing"] = true
+
+	items, failures, pruned := client.dirtySecrets(client.encryptEntry)
+	if !pruned {
+		t.Fatal("stale dirty ID should be pruned")
+	}
+	if len(items) != 0 {
+		t.Fatalf("items = %+v, want none", items)
+	}
+	if len(failures) != 1 || failures[0].ID != "missing" || !errors.Is(failures[0].Err, domain.ErrNotFound) {
+		t.Fatalf("failures = %+v, want ErrNotFound for missing", failures)
+	}
+	if _, ok := client.state.Dirty["missing"]; ok {
+		t.Fatal("stale dirty flag was not removed")
+	}
+}
+
+func TestSyncSurfacesEncryptionFailureAndRetries(t *testing.T) {
+	ctx := context.Background()
+	remote := newFakeTransport()
+	client := newTestCore(t, remote)
+	if err := client.Open("password"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Register(ctx, "alice", "password"); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := client.Put(ctx, domain.Payload{
+		Kind: domain.KindText, Title: "note", Text: "hello",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	goodKey := append([]byte(nil), client.dataKey...)
+	client.dataKey = []byte("not-a-valid-key")
+
+	err = client.Sync(ctx)
+	var incomplete *SyncIncompleteError
+	if !errors.As(err, &incomplete) {
+		t.Fatalf("Sync error = %v, want *SyncIncompleteError", err)
+	}
+	if len(incomplete.Failures) != 1 || incomplete.Failures[0].ID != entry.ID {
+		t.Fatalf("failures = %+v, want entry %q", incomplete.Failures, entry.ID)
+	}
+	if !client.state.Dirty[entry.ID] {
+		t.Fatal("failed entry must stay dirty")
+	}
+	if len(remote.records) != 0 {
+		t.Fatalf("failed entry reached the server: %+v", remote.records)
+	}
+
+	client.dataKey = goodKey
+	if err = client.Sync(ctx); err != nil {
+		t.Fatalf("retry after key restore: %v", err)
+	}
+	if client.state.Dirty[entry.ID] {
+		t.Fatal("dirty flag was not cleared after a successful sync")
+	}
+	if len(remote.records) != 1 {
+		t.Fatalf("got %d remote records, want 1", len(remote.records))
+	}
+}

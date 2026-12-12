@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // ServerConfig configures the gophkeeperd process.
@@ -65,12 +66,16 @@ func LoadServer(args []string) (ServerConfig, error) {
 	return cfg, nil
 }
 
+// DefaultClientTimeout is used whenever a caller leaves Timeout unset.
+const DefaultClientTimeout = 30 * time.Second
+
 // ClientConfig configures the gophkeeper CLI/TUI process.
 type ClientConfig struct {
 	Server    string
 	Transport string
 	Dir       string
 	TLS       bool
+	Timeout   time.Duration
 }
 
 // DefaultClient returns development defaults for the client.
@@ -83,26 +88,40 @@ func DefaultClient() ClientConfig {
 		Server:    "localhost:8080",
 		Transport: "grpc",
 		Dir:       dir + "/.gophkeeper",
+		Timeout:   DefaultClientTimeout,
 	}
 }
 
+// TimeoutOrDefault returns Timeout, or DefaultClientTimeout when it is unset.
+func (c ClientConfig) TimeoutOrDefault() time.Duration {
+	if c.Timeout <= 0 {
+		return DefaultClientTimeout
+	}
+	return c.Timeout
+}
+
 // ApplyEnv overrides client fields with GOPHKEEPER_SERVER,
-// GOPHKEEPER_TRANSPORT, GOPHKEEPER_CLIENT_DIR and GOPHKEEPER_TLS when present.
-func (c *ClientConfig) ApplyEnv() {
+// GOPHKEEPER_TRANSPORT, GOPHKEEPER_CLIENT_DIR, GOPHKEEPER_TLS and
+// GOPHKEEPER_TIMEOUT when present.
+func (c *ClientConfig) ApplyEnv() error {
 	applyEnv(&c.Server, "GOPHKEEPER_SERVER")
 	applyEnv(&c.Transport, "GOPHKEEPER_TRANSPORT")
 	applyEnv(&c.Dir, "GOPHKEEPER_CLIENT_DIR")
 	applyEnvBool(&c.TLS, "GOPHKEEPER_TLS")
+	return applyEnvDuration(&c.Timeout, "GOPHKEEPER_TIMEOUT")
 }
 
-// Validate checks that the transport is one of the supported values.
+// Validate checks that the transport and timeout are usable.
 func (c ClientConfig) Validate() error {
 	switch c.Transport {
 	case "grpc", "http":
-		return nil
 	default:
 		return fmt.Errorf("unknown transport %q: expected grpc or http", c.Transport)
 	}
+	if c.Timeout < 0 {
+		return errors.New("client timeout must not be negative")
+	}
+	return nil
 }
 
 // applyEnv stores the environment value in dst when the variable is set and non-empty.
@@ -119,4 +138,17 @@ func applyEnvBool(dst *bool, key string) {
 		return
 	}
 	*dst = value == "1" || value == "t" || value == "true"
+}
+
+func applyEnvDuration(dst *time.Duration, key string) error {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return nil
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = parsed
+	return nil
 }

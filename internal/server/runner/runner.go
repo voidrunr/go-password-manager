@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/soheilhy/cmux"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 
 	"github.com/voidrunr/gophkeeper/internal/auth"
@@ -38,32 +39,51 @@ func Serve(ctx context.Context, cfg Config) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	errCh := make(chan error, 3)
-	go func() { errCh <- grpcServer.Serve(grpcListener) }()
-	go func() { errCh <- httpServer.Serve(httpListener) }()
-	go func() { errCh <- mux.Serve() }()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-	select {
-	case <-ctx.Done():
-	case err := <-errCh:
-		if isExpectedShutdown(err) {
-			return nil
-		}
-		stop(grpcServer, httpServer)
-		return err
+	g, gctx := errgroup.WithContext(ctx)
+	serve := func(fn func() error) error {
+		defer cancel()
+		return fn()
 	}
-	stop(grpcServer, httpServer)
-	return nil
+	g.Go(func() error { return serve(func() error { return grpcServer.Serve(grpcListener) }) })
+	g.Go(func() error { return serve(func() error { return httpServer.Serve(httpListener) }) })
+	g.Go(func() error { return serve(mux.Serve) })
+	g.Go(func() error {
+		<-gctx.Done()
+		stop(grpcServer, httpServer, cfg.Listener)
+		return nil
+	})
+	err := g.Wait()
+	if isExpectedShutdown(err) {
+		return nil
+	}
+	return err
 }
 
-func stop(grpcServer *grpc.Server, httpServer *http.Server) {
+func stop(grpcServer *grpc.Server, httpServer *http.Server, listener net.Listener) {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
-	grpcServer.GracefulStop()
+
+	graceCtx, graceCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer graceCancel()
+	done := make(chan struct{})
+	go func() {
+		grpcServer.GracefulStop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-graceCtx.Done():
+		grpcServer.Stop()
+	}
+	_ = listener.Close()
 }
 
 func isExpectedShutdown(err error) bool {
 	return err == nil || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, cmux.ErrListenerClosed) ||
 		errors.Is(err, http.ErrServerClosed) || errors.Is(err, grpc.ErrServerStopped)
 }

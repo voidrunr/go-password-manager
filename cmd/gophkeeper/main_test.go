@@ -60,7 +60,7 @@ func seedVault(t *testing.T, dir string) {
 		Entries:    make(map[string]domain.Entry),
 		Dirty:      make(map[string]bool),
 	}
-	if err = local.Save("vault-password", state, dataKey); err != nil {
+	if err = local.Save(state, dataKey); err != nil {
 		t.Fatal(err)
 	}
 }

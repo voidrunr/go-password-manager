@@ -64,7 +64,7 @@ func unlockedClient(t *testing.T) *core.Core {
 		Entries:    make(map[string]domain.Entry),
 		Dirty:      make(map[string]bool),
 	}
-	if err = local.Save("vault-password", state, dataKey); err != nil {
+	if err = local.Save(state, dataKey); err != nil {
 		t.Fatal(err)
 	}
 	client, err := core.New(config.ClientConfig{

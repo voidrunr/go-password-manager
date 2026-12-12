@@ -3,10 +3,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/voidrunr/gophkeeper/internal/client/store"
@@ -26,17 +28,47 @@ var (
 	ErrNoDataKey = errors.New("vault has no data key: register or login first")
 )
 
+// SyncFailure describes one local entry that could not be prepared for sync.
+type SyncFailure struct {
+	ID  string
+	Err error
+}
+
+// SyncIncompleteError reports entries that remained local, dirty flags stay\
+// set, so the next Sync retries them.
+type SyncIncompleteError struct {
+	Failures []SyncFailure
+}
+
+func (e *SyncIncompleteError) Error() string {
+	ids := make([]string, len(e.Failures))
+	for i, failure := range e.Failures {
+		ids[i] = failure.ID
+	}
+	return fmt.Sprintf("sync incomplete: %d entries could not be encrypted (%s)",
+		len(e.Failures), strings.Join(ids, ", "))
+}
+
+// Unwrap exposes the underlying encryption errors.
+func (e *SyncIncompleteError) Unwrap() []error {
+	errs := make([]error, len(e.Failures))
+	for i, failure := range e.Failures {
+		errs[i] = failure.Err
+	}
+	return errs
+}
+
 const pullLimit = 100
 
 // Core coordinates the local encrypted vault and the remote transport.
 type Core struct {
-	cfg      config.ClientConfig
-	store    *store.Store
-	client   transport.Client
-	state    store.State
-	dataKey  []byte
-	password string
-	mounted  bool
+	cfg         config.ClientConfig
+	store       *store.Store
+	client      transport.Client
+	state       store.State
+	dataKey     []byte
+	wrappingKey []byte
+	mounted     bool
 }
 
 // New builds a client with the configured transport and vault directory.
@@ -58,13 +90,13 @@ func New(cfg config.ClientConfig) (*Core, error) {
 // Open loads and unlocks the vault with the user's password. A missing file is
 // a valid empty state, which lets Register create the first vault.
 func (c *Core) Open(password string) error {
-	state, dataKey, err := c.store.Load(password)
+	state, keys, err := c.store.Load(password)
 	if err != nil {
 		return err
 	}
 	c.state = state
-	c.dataKey = dataKey
-	c.password = password
+	c.dataKey = keys.Data
+	c.wrappingKey = keys.Wrapping
 	c.mounted = true
 	c.ensureMaps()
 	return nil
@@ -75,6 +107,9 @@ func (c *Core) NeedsSetup() bool { return !c.store.Exists() }
 
 // VaultPath returns the encrypted vault file location.
 func (c *Core) VaultPath() string { return c.store.Path() }
+
+// Timeout returns the configured network-operation timeout.
+func (c *Core) Timeout() time.Duration { return c.cfg.TimeoutOrDefault() }
 
 // Register creates an account and writes the first encrypted vault.
 func (c *Core) Register(ctx context.Context, login, password string) error {
@@ -99,7 +134,8 @@ func (c *Core) Register(ctx context.Context, login, password string) error {
 	if err != nil {
 		return err
 	}
-	wrapped, nonce, err := crypto.WrapKey(dataKey, crypto.DeriveKey(password, salt))
+	wrappingKey := crypto.DeriveKey(password, salt)
+	wrapped, nonce, err := crypto.WrapKey(dataKey, wrappingKey)
 	if err != nil {
 		return err
 	}
@@ -119,7 +155,7 @@ func (c *Core) Register(ctx context.Context, login, password string) error {
 	c.state.Cursor = 0
 	c.ensureMaps()
 	c.dataKey = dataKey
-	c.password = password
+	c.wrappingKey = wrappingKey
 	return c.save()
 }
 
@@ -152,7 +188,11 @@ func (c *Core) Login(ctx context.Context, login, password string) error {
 	if err != nil {
 		return err
 	}
-	dataKey, err := crypto.UnwrapKey(result.WrappedKey, result.WrapNonce, crypto.DeriveKey(password, result.KDFSalt))
+	wrappingKey := c.wrappingKey
+	if len(wrappingKey) == 0 || !bytes.Equal(result.KDFSalt, c.state.KDFSalt) {
+		wrappingKey = crypto.DeriveKey(password, result.KDFSalt)
+	}
+	dataKey, err := crypto.UnwrapKey(result.WrappedKey, result.WrapNonce, wrappingKey)
 	if err != nil {
 		return fmt.Errorf("unwrap data key: %w", domain.ErrInvalidCredentials)
 	}
@@ -172,7 +212,7 @@ func (c *Core) Login(ctx context.Context, login, password string) error {
 	c.state.WrapNonce = result.WrapNonce
 	c.ensureMaps()
 	c.dataKey = dataKey
-	c.password = password
+	c.wrappingKey = wrappingKey
 	return c.save()
 }
 
@@ -256,7 +296,12 @@ func (c *Core) Sync(ctx context.Context) error {
 	if !c.mounted || c.dataKey == nil {
 		return ErrNoDataKey
 	}
-	pending := c.dirtySecrets()
+	pending, failures, pruned := c.dirtySecrets(c.encryptEntry)
+	if pruned && len(pending) == 0 {
+		if err := c.save(); err != nil {
+			return err
+		}
+	}
 	if len(pending) > 0 {
 		var result domain.PushResult
 		err := c.withAccess(ctx, func(token string) error {
@@ -278,7 +323,7 @@ func (c *Core) Sync(ctx context.Context) error {
 		for _, item := range pending {
 			delete(c.state.Dirty, item.ID)
 		}
-		c.state.Cursor = maxInt64(c.state.Cursor, result.Cursor)
+		c.state.Cursor = max(c.state.Cursor, result.Cursor)
 		if err = c.save(); err != nil {
 			return err
 		}
@@ -299,13 +344,18 @@ func (c *Core) Sync(ctx context.Context) error {
 				return err
 			}
 		}
-		c.state.Cursor = maxInt64(c.state.Cursor, result.Cursor)
-		if err = c.save(); err != nil {
-			return err
+		c.state.Cursor = max(c.state.Cursor, result.Cursor)
+		if len(result.Items) > 0 || result.Cursor != since {
+			if err = c.save(); err != nil {
+				return err
+			}
 		}
 		if len(result.Items) < pullLimit || result.Cursor <= since {
 			break
 		}
+	}
+	if len(failures) > 0 {
+		return &SyncIncompleteError{Failures: failures}
 	}
 	return nil
 }
@@ -359,8 +409,13 @@ func (c *Core) Status() Status {
 	}
 }
 
-// Close releases the transport connection.
+// Close releases the transport connection and wipes key material.
 func (c *Core) Close() error {
+	clear(c.dataKey)
+	clear(c.wrappingKey)
+	c.dataKey = nil
+	c.wrappingKey = nil
+	c.mounted = false
 	if c.client == nil {
 		return nil
 	}
@@ -443,7 +498,7 @@ func (c *Core) applyRemote(remote domain.Secret) error {
 	return nil
 }
 
-func (c *Core) dirtySecrets() []domain.Secret {
+func (c *Core) dirtySecrets(encrypt func(domain.Entry) (domain.Secret, error)) ([]domain.Secret, []SyncFailure, bool) {
 	ids := make([]string, 0, len(c.state.Dirty))
 	for id, dirty := range c.state.Dirty {
 		if dirty {
@@ -452,17 +507,27 @@ func (c *Core) dirtySecrets() []domain.Secret {
 	}
 	sort.Strings(ids)
 	items := make([]domain.Secret, 0, len(ids))
+	failures := make([]SyncFailure, 0)
+	pruned := false
 	for _, id := range ids {
 		entry, ok := c.state.Entries[id]
 		if !ok {
+			delete(c.state.Dirty, id)
+			pruned = true
+			failures = append(failures, SyncFailure{
+				ID:  id,
+				Err: fmt.Errorf("%w: dirty entry %q has no local record", domain.ErrNotFound, id),
+			})
 			continue
 		}
-		secret, err := c.encryptEntry(entry)
-		if err == nil {
-			items = append(items, secret)
+		secret, err := encrypt(entry)
+		if err != nil {
+			failures = append(failures, SyncFailure{ID: id, Err: err})
+			continue
 		}
+		items = append(items, secret)
 	}
-	return items
+	return items, failures, pruned
 }
 
 func (c *Core) withAccess(ctx context.Context, call func(string) error) error {
@@ -495,12 +560,5 @@ func (c *Core) save() error {
 	if !c.mounted {
 		return ErrLocked
 	}
-	return c.store.Save(c.password, c.state, c.dataKey)
-}
-
-func maxInt64(a, b int64) int64 {
-	if b > a {
-		return b
-	}
-	return a
+	return c.store.Save(c.state, c.dataKey)
 }
